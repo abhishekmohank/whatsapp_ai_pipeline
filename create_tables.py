@@ -5,8 +5,14 @@ Run this script to create all database tables.
 """
 
 import os
-# Force the DATABASE_URL
-os.environ["DATABASE_URL"] = "postgresql://postgres:mypassword@localhost/whatsapp_db"
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Use environment variable if set, otherwise default to localhost
+if not os.getenv("DATABASE_URL"):
+    os.environ["DATABASE_URL"] = "postgresql://postgres:mypassword@localhost/whatsapp_db"
 
 from app.database import Base, engine
 # Import all models to ensure they are registered with Base
