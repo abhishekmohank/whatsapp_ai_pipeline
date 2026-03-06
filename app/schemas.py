@@ -15,6 +15,22 @@ class WhatsAppWebhookPayload(BaseModel):
     media_url: Optional[str]
     raw_payload: Dict[str, Any]
 
+
+# --- extraction validation models ---
+
+class ExtractionEntities(BaseModel):
+    people: List[str]
+    phone_numbers: List[str]
+    dates: List[str]
+    locations: List[str]
+    intent: str
+
+class AIExtractionSchema(BaseModel):
+    summary: str
+    key_points: List[str]
+    action_items: List[str]
+    entities: ExtractionEntities
+
 class ConversationSessionResponse(BaseModel):
     session_id: uuid.UUID
     chat_id: str

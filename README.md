@@ -2,11 +2,36 @@
 
 A production-ready FastAPI service for processing WhatsApp messages, grouping them into conversation sessions, and extracting AI-powered insights using OpenAI.
 
+## Architecture Overview
+
+The application is structured as a traditional web API with the following components:
+
+1. **FastAPI app (`app/main.py`)** – Initializes routers and logging.
+2. **Routers (`app/webhook.py`, `app/api_routes.py`)** – Handle incoming webhook requests and expose REST endpoints.
+3. **Database layer (`app/database.py`, `app/models.py`)** – SQLAlchemy models and session management for PostgreSQL.
+4. **Session manager (`app/session_manager.py`)** – Logic for grouping messages into conversation sessions based on chat ID and inactivity or daily boundaries.
+5. **AI extraction (`app/ai_extractor.py`)** – Background task that calls OpenAI, validates output, and writes results to the database.
+6. **Utilities (`app/utils/`)** – Structured logging, retry decorator, and other helpers.
+
+Services are orchestrated via Docker Compose for local development or production deployment.
+
+## Database Schema
+
+The following tables back the core functionality:
+
+- **`whatsapp_messages_raw`** – Stores incoming webhook payloads with `provider_message_id` unique to ensure idempotency.
+- **`conversation_sessions`** – Tracks sessions grouped by `chat_id` with start/end timestamps and message counts.
+- **`session_messages`** – Many‑to‑many link table associating raw messages with sessions.
+- **`ai_session_extracts`** – Holds structured AI insights per session. Upsert logic ensures a single row per session.
+- **`failed_jobs`** – Records errors from background operations (AI parsing/validation, database problems) for observability.
+
+These tables are defined in `app/models.py` and created with `create_tables.py`.
+
 ## Features
 
 - **Webhook Ingestion**: Receive WhatsApp messages via webhook with idempotent storage
 - **Session Management**: Automatically group messages into conversations based on chat ID and timing rules
-- **AI Extraction**: Use OpenAI GPT to extract summaries, key points, action items, and entities from conversations
+- **AI Extraction**: Use OpenAI GPT to extract summaries, key points, action items, and entities from conversations. Outputs are validated against a strict JSON schema before saving.
 - **REST API**: Query sessions, messages, and AI extracts
 - **Reliability**: Retry logic, error handling, structured logging
 - **Security**: Webhook secret validation
@@ -82,7 +107,10 @@ A production-ready FastAPI service for processing WhatsApp messages, grouping th
    DATABASE_URL=postgresql://postgres:mypassword@localhost/whatsapp_db
    OPENAI_API_KEY=your_openai_api_key_here
    WEBHOOK_SECRET=your_webhook_secret_here
-   LOG_LEVEL=INFO
+   LOG_LEVEL=INFO                  # optional, defaults to INFO
+   SESSION_TIMEOUT_MINUTES=30      # inactivity window for sessions
+   AI_MAX_RETRIES=3                # number of retries for OpenAI calls
+   AI_BACKOFF_FACTOR=2.0           # exponential backoff multiplier
    ```
 
 4. **Create database tables:**

@@ -6,7 +6,10 @@ import uuid
 from .models import ConversationSession, SessionMessage, WhatsAppMessageRaw
 from .database import SessionLocal
 
-INACTIVITY_GAP_MINUTES = 30
+import os
+
+# read inactivity window from environment with default 30 minutes
+INACTIVITY_GAP_MINUTES = int(os.getenv("SESSION_TIMEOUT_MINUTES", "30"))
 
 def get_or_create_session(db: Session, chat_id: str, chat_type: str, message_timestamp: datetime) -> ConversationSession:
     """
@@ -14,7 +17,7 @@ def get_or_create_session(db: Session, chat_id: str, chat_type: str, message_tim
     A new session is created if:
     - No existing session for the chat
     - The message is from a new day
-    - There's an inactivity gap > 30 minutes
+    - There's an inactivity gap greater than SESSION_TIMEOUT_MINUTES
     """
     # Find the most recent session for this chat
     last_session = db.query(ConversationSession).filter(

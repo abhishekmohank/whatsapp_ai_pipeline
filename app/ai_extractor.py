@@ -4,11 +4,17 @@ import time
 from typing import Dict, Any, Optional
 from uuid import UUID
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert
 import os
 from .models import AISessionExtract, FailedJob
 from .session_manager import get_session_messages
 from .utils.retry import retry_sync
 from .utils.logging import setup_logging
+from .schemas import AIExtractionSchema
+
+# configure retry parameters from environment
+MAX_RETRIES = int(os.getenv("AI_MAX_RETRIES", "3"))
+BACKOFF_FACTOR = float(os.getenv("AI_BACKOFF_FACTOR", "2.0"))
 
 logger = setup_logging()
 
@@ -30,14 +36,14 @@ Please provide a JSON response with the following structure:
     "phone_numbers": ["+1234567890", ...],
     "dates": ["2023-12-01", ...],
     "locations": ["Location 1", ...],
-    "intent_tags": ["support", "sales", "complaint", "enquiry", "general"]
+    "intent": "support",  # one of support, sales, complaint, enquiry, general
   }
 }
 
 Ensure the output is valid JSON.
 """
 
-@retry_sync(max_retries=3, backoff_factor=2.0, exceptions=(openai.OpenAIError, Exception))
+@retry_sync(max_retries=MAX_RETRIES, backoff_factor=BACKOFF_FACTOR, exceptions=(openai.OpenAIError, Exception))
 def extract_insights(session_id: UUID, db: Session) -> Optional[Dict[str, Any]]:
     """
     Extract insights from a conversation session using OpenAI.
@@ -78,12 +84,24 @@ def extract_insights(session_id: UUID, db: Session) -> Optional[Dict[str, Any]]:
             insights = json.loads(content)
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse OpenAI response as JSON: {content}")
+            # log failure and store in failed_jobs
             raise e
 
-        # Validate structure
-        required_keys = ["summary", "key_points", "action_items", "entities"]
-        if not all(key in insights for key in required_keys):
-            raise ValueError("OpenAI response missing required keys")
+        # Validate with pydantic schema
+        try:
+            AIExtractionSchema.parse_obj(insights)
+        except Exception as ve:
+            logger.error(f"Validation failed for extraction output: {ve}")
+            # persist failed job with payload
+            failed_job = FailedJob(
+                job_type="ai_extraction_validation",
+                session_id=session_id,
+                error_message=str(ve),
+                error_payload={"response": content}
+            )
+            db.add(failed_job)
+            db.commit()
+            raise ve
 
         return {
             "insights": insights,
@@ -107,17 +125,25 @@ def extract_insights(session_id: UUID, db: Session) -> Optional[Dict[str, Any]]:
 
 def save_extraction(db: Session, session_id: UUID, extraction_data: Dict[str, Any]):
     """
-    Save the AI extraction results to the database.
+    Save the AI extraction results to the database using UPSERT.
+    If a row for the session already exists we update its contents.
     """
-    extract = AISessionExtract(
-        session_id=session_id,
-        summary=extraction_data["insights"]["summary"],
-        key_points=extraction_data["insights"]["key_points"],
-        action_items=extraction_data["insights"]["action_items"],
-        entities=extraction_data["insights"]["entities"],
-        model_name=extraction_data["model_name"],
-        latency_ms=extraction_data["latency_ms"],
-        token_usage=extraction_data["token_usage"]
+    # build values dict
+    vals = {
+        "session_id": session_id,
+        "summary": extraction_data["insights"]["summary"],
+        "key_points": extraction_data["insights"]["key_points"],
+        "action_items": extraction_data["insights"]["action_items"],
+        "entities": extraction_data["insights"]["entities"],
+        "model_name": extraction_data["model_name"],
+        "latency_ms": extraction_data["latency_ms"],
+        "token_usage": extraction_data["token_usage"]
+    }
+
+    stmt = insert(AISessionExtract).values(**vals)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[AISessionExtract.session_id],
+        set_=vals
     )
-    db.add(extract)
+    db.execute(stmt)
     db.commit()
